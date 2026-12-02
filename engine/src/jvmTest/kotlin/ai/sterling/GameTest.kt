@@ -22,9 +22,20 @@ class GameTest {
 
 
     @Test
-    fun simpleTurn() {
+    fun makeMoveReturnsNewGameAndLeavesOriginalUntouched() {
+        // Game is immutable: a move never changes the game it is called on.
         val game = Game.new()
-        game.makeMove(2)
+        val after = game.makeMove(2)
+
+        assertEquals(listOf(4, 4, 4, 4, 4, 4, 0, 4, 4, 4, 4, 4, 4, 0), game.board.pockets)
+        assertEquals(Game.GameStatus.PlayerOneTurn, game.status)
+        assertEquals(listOf(4, 4, 0, 5, 5, 5, 1, 4, 4, 4, 4, 4, 4, 0), after.board.pockets)
+    }
+
+    @Test
+    fun simpleTurn() {
+        var game = Game.new()
+        game = game.makeMove(2)
 
 
         assertTrue {
@@ -37,7 +48,7 @@ class GameTest {
                     game.board.pockets[12] == 4 && game.board.pockets[13] == 0
         }
 
-        game.makeMove(5)
+        game = game.makeMove(5)
 
         assertTrue {
             game.board.pockets[0] == 4 && game.board.pockets[1] == 4 &&
@@ -50,53 +61,53 @@ class GameTest {
         }
 
         assertTrue {
-            game.status != Game.GameStatus.PlayerTwoTurn
+            game.status == Game.GameStatus.PlayerTwoTurn
         }
     }
 
     @Test
     fun captureTest() {
-        val game = Game.new()
-        game.makeMove(2)
-        game.makeMove(5)
+        var game = Game.new()
+        game = game.makeMove(2)
+        game = game.makeMove(5)
 
         // opponent
-        game.makeMove(8)
-        game.makeMove(7)
+        game = game.makeMove(8)
+        game = game.makeMove(7)
 
-        game.makeMove(4)
-
-        // opponent
-        game.makeMove(8)
-
-        game.makeMove(5)
-        game.makeMove(3)
+        game = game.makeMove(4)
 
         // opponent
-        game.makeMove(7)
+        game = game.makeMove(8)
 
-        game.makeMove(5)
-        game.makeMove(1)
-
-        // opponent
-        game.makeMove(8)
-
-        game.makeMove(5)
-        game.makeMove(4)
-        game.makeMove(5)
-        game.makeMove(0)
+        game = game.makeMove(5)
+        game = game.makeMove(3)
 
         // opponent
-        game.makeMove(11)
+        game = game.makeMove(7)
 
-        game.makeMove(3)
-        game.makeMove(5)
-        game.makeMove(4)
-        game.makeMove(5)
+        game = game.makeMove(5)
+        game = game.makeMove(1)
+
+        // opponent
+        game = game.makeMove(8)
+
+        game = game.makeMove(5)
+        game = game.makeMove(4)
+        game = game.makeMove(5)
+        game = game.makeMove(0)
+
+        // opponent
+        game = game.makeMove(11)
+
+        game = game.makeMove(3)
+        game = game.makeMove(5)
+        game = game.makeMove(4)
+        game = game.makeMove(5)
 
         game.board.printBoard()
 
-        game.makeMove(1)
+        game = game.makeMove(1)
 
         game.board.printBoard()
 
@@ -132,12 +143,12 @@ class GameTest {
 
         val move = 12
         // opponent
-        val status = game.makeMove(move)
-        game.board.printBoard()
+        val finished = game.makeMove(move)
+        finished.board.printBoard()
 
-        println("status: $status")
+        println("status: ${finished.status}")
         assertTrue {
-            status == Game.GameStatus.Finished.PlayerOneWin
+            finished.status == Game.GameStatus.Finished.PlayerOneWin
         }
     }
 }
