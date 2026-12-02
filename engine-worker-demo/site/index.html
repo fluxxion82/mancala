@@ -17,6 +17,12 @@
   page's own thread. Each line ends with the longest stretch this page's main thread was
   blocked since the line before it.
 </p>
+<p>
+  Add <code>&amp;yield=timeout</code>, <code>channel</code> or <code>scheduler</code> (and
+  optionally <code>&amp;slice=8</code>, in milliseconds) to change how the search pauses to
+  give the event loop a turn. The default, <code>legacy</code>, is the engine's usual
+  <code>yield()</code>.
+</p>
 <nav>
   <a href="?engine=worker">Run in a Worker</a>
   <a href="?engine=page">Run on the main thread</a>

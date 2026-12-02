@@ -4,6 +4,7 @@ package ai.sterling.worker
 
 import ai.sterling.engine.asBackend
 import ai.sterling.engine.ml.NeuralNetEngine
+import ai.sterling.engine.ml.SearchPacing
 import ai.sterling.loading.downloadWeightBytes
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -21,14 +22,15 @@ import kotlinx.coroutines.SupervisorJob
  * `setTimeout`.
  *
  * See [EngineWorkerServer] for what each request does and `createWorkerAiBackend` for
- * the page's side.
+ * the page's side. [pacing] says how the worker's searches pause, which is when the
+ * worker notices a cancel.
  */
-fun runEngineWorker() {
+fun runEngineWorker(pacing: SearchPacing = SearchPacing()) {
     check(isDedicatedWorker()) { "runEngineWorker() must be called inside a dedicated Worker" }
     val server = EngineWorkerServer(
         scope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
         loadWeights = { url, cacheKey, onState -> downloadWeightBytes(url, cacheKey, onState) },
-        createBackend = { bytes -> NeuralNetEngine.create(searchDepth = 1, weightBytes = bytes).asBackend() },
+        createBackend = { bytes -> NeuralNetEngine.create(searchDepth = 1, weightBytes = bytes, pacing = pacing).asBackend() },
         send = { reply -> postToPage(reply.toJs()) },
     )
     onMessageFromPage { data -> server.onRequest(decodeEngineRequest(data)) }

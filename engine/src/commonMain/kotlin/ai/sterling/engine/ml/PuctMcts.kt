@@ -6,7 +6,6 @@ import ai.sterling.model.Game.GameStatus
 import ai.sterling.util.MancalaDebug
 import kotlin.math.sqrt
 import kotlin.time.TimeSource
-import kotlinx.coroutines.yield
 
 /**
  * AlphaZero-style PUCT Monte Carlo Tree Search.
@@ -29,6 +28,7 @@ internal class PuctMcts(
     private val policyValue: (Board, Boolean) -> Pair<FloatArray, Float>,
     private val cPuct: Float = 1.5f,
     private val maxDepth: Int = 64,
+    private val pacing: SearchPacing = SearchPacing(),
 ) {
 
     /** Number of simulations completed by the most recent [search] call. */
@@ -119,6 +119,7 @@ internal class PuctMcts(
             else -> 200
         }
         val mark = TimeSource.Monotonic.markNow()
+        val pacer = SearchPacer(pacing)
         var simsRun = 0
 
         while (simsRun < effectiveSims) {
@@ -186,9 +187,9 @@ internal class PuctMcts(
             }
 
             simsRun++
-            // Cooperative yield every 16 simulations so the browser event loop can
-            // run scroll handlers, animation frames, and pointer events while we think.
-            if ((simsRun and 0xF) == 0) yield()
+            // Pause now and then so the browser event loop can run scroll handlers,
+            // animation frames, and pointer events while we think.
+            pacer.afterSimulation(simsRun)
         }
 
         val elapsedMs = mark.elapsedNow().inWholeMilliseconds

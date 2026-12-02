@@ -12,7 +12,6 @@ import kotlin.math.sqrt
 import kotlin.math.tanh
 import kotlin.random.Random
 import kotlin.time.TimeSource
-import kotlinx.coroutines.yield
 
 // Stage E: quiescence search tuning. When alpha-beta reaches its depth limit
 // we extend by one ply if the side to move has a tactical move (capture or
@@ -25,6 +24,7 @@ private const val MAX_QUIESCENCE_DEPTH = 2
 class NeuralNetEngine private constructor(
     private val weights: ModelWeights,
     private val searchDepth: Int,
+    private val pacing: SearchPacing,
 ) {
 
     // V1 (plain MLP) fields
@@ -167,15 +167,15 @@ class NeuralNetEngine private constructor(
     /**
      * Fixed-depth move selection. Suspending so the inference can yield control back
      * to the event loop on platforms with no real threading (Kotlin/Wasm). On JVM/Native
-     * this still resolves quickly because [yield] just bounces through the dispatcher;
-     * on Wasm the yields between top-level move evaluations let scroll, animations, and
+     * this still resolves quickly because a pause just bounces through the dispatcher;
+     * on Wasm the pauses between top-level move evaluations let scroll, animations, and
      * pointer events run while the AI thinks instead of freezing the tab.
      */
     suspend fun selectMove(game: Game): Int {
         val isPlayerOne = game.status == GameStatus.PlayerOneTurn
 
         return if (hasValueHead && searchDepth > 0) {
-            selectMoveWithSearch(game.board, isPlayerOne, searchDepth)
+            selectMoveWithSearch(game.board, isPlayerOne, searchDepth, SearchPacer(pacing))
         } else {
             selectMovePolicy(game.board, isPlayerOne)
         }
@@ -205,6 +205,7 @@ class NeuralNetEngine private constructor(
         var reachedDepth = 0
 
         val mark = TimeSource.Monotonic.markNow()
+        val pacer = SearchPacer(pacing)
         var lastDepthMs = 0L
 
         for (depth in 1..maxDepth) {
@@ -216,11 +217,11 @@ class NeuralNetEngine private constructor(
             if (reachedDepth > 0 && elapsedMs + estimatedNextMs > timeBudgetMs) break
 
             val depthStartMs = elapsedMs
-            bestMove = selectMoveWithSearch(game.board, isPlayerOne, depth)
+            bestMove = selectMoveWithSearch(game.board, isPlayerOne, depth, pacer)
             lastDepthMs = mark.elapsedNow().inWholeMilliseconds - depthStartMs
             reachedDepth = depth
 
-            yield()
+            pacer.checkpoint()
         }
 
         MancalaDebug.log {
@@ -308,6 +309,7 @@ class NeuralNetEngine private constructor(
         val mcts = PuctMcts(
             policyValue = { board, isP1 -> policyAndValue(board, isP1, neuralWeight) },
             cPuct = cPuct,
+            pacing = pacing,
         )
 
         // Tree reuse: walk the cached tree to find the current game state. If found,
@@ -459,7 +461,7 @@ class NeuralNetEngine private constructor(
         return if (isPlayerOne) bestAction else bestAction + 7
     }
 
-    private suspend fun selectMoveWithSearch(board: Board, isPlayerOne: Boolean, depth: Int): Int {
+    private suspend fun selectMoveWithSearch(board: Board, isPlayerOne: Boolean, depth: Int, pacer: SearchPacer): Int {
         val legalMoves = board.legalMoves(isPlayerOne)
         if (legalMoves.isEmpty()) return 0
 
@@ -476,9 +478,9 @@ class NeuralNetEngine private constructor(
         var bestScore = Float.NEGATIVE_INFINITY
 
         for (move in relativeActions) {
-            // Cooperative yield: on Kotlin/Wasm this lets the browser process scroll,
+            // Cooperative pause: on Kotlin/Wasm this lets the browser process scroll,
             // animation frames, and pointer events between move evaluations.
-            yield()
+            pacer.checkpoint()
             val result = board.playMove(move, isPlayerOne)
             val score = if (result.board.isGameOver()) {
                 evaluateBoard(result.board, isPlayerOne)
@@ -1052,9 +1054,13 @@ class NeuralNetEngine private constructor(
          * Parses [weightBytes] (uncompressed `mancala_weights.bin`, see [parseWeights])
          * and builds an engine. [searchDepth] is the fixed alpha-beta depth used by
          * [selectMove]; [selectMoveAdaptive] / [selectMoveMcts] take their own budgets.
+         * [pacing] says how its searches pause to let a browser's event loop run.
          */
-        suspend fun create(searchDepth: Int, weightBytes: ByteArray): NeuralNetEngine =
-            NeuralNetEngine(parseWeights(weightBytes), searchDepth)
+        suspend fun create(
+            searchDepth: Int,
+            weightBytes: ByteArray,
+            pacing: SearchPacing = SearchPacing(),
+        ): NeuralNetEngine = NeuralNetEngine(parseWeights(weightBytes), searchDepth, pacing)
 
         /** Compose Resources path of the weights inside the `ai.sterling:mancala` UI module. */
         const val WEIGHTS_RESOURCE_PATH = "files/mancala_weights.bin"
