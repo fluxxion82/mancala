@@ -710,7 +710,7 @@ class NeuralNetEngine private constructor(
 
     // Transposition table: caches (board, mover) → (priors, value). The same Mancala
     // position is reached via many different move orderings (especially through
-    // mancala-landing chains), so a TT hit avoids a ~50ms forward pass on Wasm. The
+    // mancala-landing chains), so a TT hit avoids a forward pass (about 1.4 ms on Wasm). The
     // priors and value are pure functions of the input state, so caching is safe so
     // long as no caller mutates the returned arrays — PuctMcts only reads them.
     private val ttCache = HashMap<Long, Pair<FloatArray, Float>>()
@@ -1002,12 +1002,37 @@ class NeuralNetEngine private constructor(
         return depths
     }
 
+    /**
+     * `bias + vec * mat`, where `mat[i]` holds the weights leaving input `i`.
+     *
+     * The loop goes input by input, so each pass walks one contiguous row instead of
+     * reading one element from every row per output. Inputs that are exactly zero are
+     * skipped: after ReLU about four in five are, and adding `0 * weight` changes
+     * nothing while the weights are finite. Each `result[j]` still accumulates its
+     * terms in the same order as before, so outputs are unchanged; that is pinned by
+     * NeuralNetGoldenOutputsTest on the JVM and on Wasm. The inner loop is unrolled by
+     * hand because the plain loop measured several times slower on Kotlin/Wasm.
+     */
     private fun matVecMul(vec: FloatArray, mat: Array<FloatArray>, bias: FloatArray): FloatArray {
         val outputDim = bias.size
         val result = bias.copyOf()
-        for (j in 0 until outputDim) {
-            for (i in vec.indices) {
-                result[j] += vec[i] * mat[i][j]
+        val unrolledEnd = outputDim - 3
+        for (i in vec.indices) {
+            val v = vec[i]
+            if (v != 0f) {
+                val row = mat[i]
+                var j = 0
+                while (j < unrolledEnd) {
+                    result[j] += v * row[j]
+                    result[j + 1] += v * row[j + 1]
+                    result[j + 2] += v * row[j + 2]
+                    result[j + 3] += v * row[j + 3]
+                    j += 4
+                }
+                while (j < outputDim) {
+                    result[j] += v * row[j]
+                    j++
+                }
             }
         }
         return result

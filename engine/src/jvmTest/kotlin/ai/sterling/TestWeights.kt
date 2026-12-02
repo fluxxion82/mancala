@@ -12,5 +12,7 @@ internal val testWeightBytes: ByteArray by lazy {
     readWeightBytes(File(path))
 }
 
+internal actual fun loadTestWeightBytes(): ByteArray = testWeightBytes
+
 internal suspend fun testEngine(searchDepth: Int): NeuralNetEngine =
     NeuralNetEngine.create(searchDepth = searchDepth, weightBytes = testWeightBytes)

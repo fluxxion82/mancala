@@ -1,6 +1,7 @@
 import java.io.FileInputStream
 import java.security.MessageDigest
 import org.jetbrains.kotlin.gradle.ExperimentalWasmDsl
+import org.jetbrains.kotlin.gradle.targets.js.testing.KotlinJsTest
 
 // Compose-free engine: rules, model, search (alpha-beta + PUCT-MCTS), neural-net
 // inference, weight parsing, and the UI-agnostic GameSession. Must not depend on
@@ -35,21 +36,27 @@ kotlin {
         }
         commonTest.dependencies {
             implementation(kotlin("test"))
+            implementation(libs.kotlinx.coroutines.test)
         }
         jvmTest.dependencies {
             implementation(kotlin("test-junit"))
-            implementation(libs.kotlinx.coroutines.test)
         }
     }
 }
 
 // The trained weights live in the UI module's Compose Resources (that path is what
-// the website serves). Engine tests read the same file straight from disk.
+// the website serves). Engine tests read the same file straight from disk: the JVM
+// tests through a system property, the Wasm tests (which run on Node) through an
+// environment variable.
+val testWeightsPath: String =
+    rootProject.file("src/commonMain/composeResources/files/mancala_weights.bin").absolutePath
+
 tasks.withType<Test>().configureEach {
-    systemProperty(
-        "mancala.weights",
-        rootProject.file("src/commonMain/composeResources/files/mancala_weights.bin").absolutePath,
-    )
+    systemProperty("mancala.weights", testWeightsPath)
+}
+
+tasks.withType<KotlinJsTest>().configureEach {
+    environment("MANCALA_WEIGHTS", testWeightsPath)
 }
 
 // MANCALA_WEIGHTS_VERSION: a short SHA-256 of the uncompressed weights shipped by the UI module.
