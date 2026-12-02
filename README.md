@@ -53,15 +53,69 @@ The `.npz` → `.bin` converter is not in this repository yet. `./gradlew conver
 ./gradlew :engine:wasmJsNodeTest         # engine tests on Kotlin/Wasm (Node)
 ```
 
-On wasmJs the search runs on the calling thread unless the host installs a backend factory override; the website installs one that proxies to a Web Worker. Once weights load, the game plays fully offline.
+On wasmJs the search runs on the calling thread unless the host installs a Worker backend (see [The engine in a Web Worker](#the-engine-in-a-web-worker)). Once weights load, the game plays fully offline.
+
+## The engine in a Web Worker
+
+Kotlin/Wasm has no threads, so a search on the page's own thread freezes the page for its whole time budget. `:engine-worker` is the engine built as a separate Kotlin/Wasm executable. It contains no Compose and touches no DOM, so the browser loads it as a module Worker as it is: no webpack, and no `document` or `window` stubs.
+
+```kotlin
+// On the page (wasmJs). Returns once the worker has loaded its weights.
+val backend = createWorkerAiBackend(
+    workerUrl = "mancala-engine-worker.mjs",
+    onState = { state -> /* WeightLoadingState, for a loading screen */ },
+)
+val move = backend.selectMove(game, AiMode.Mcts(timeBudgetMs = 600))  // suspends; the page stays responsive
+backend.close()                                                       // terminates the worker
+```
+
+- **The worker loads its own weights.** It downloads, caches (IndexedDB) and parses them inside the worker, so the page never holds the 20 MB blob or copies it across the boundary.
+- **`selectMove` is an ordinary suspending call.** Cancelling the caller cancels the search in the worker, and an answer that arrives for a call nobody is waiting on is dropped. The engine keeps one search tree, so the worker runs one search at a time and a restart waits for the old search to stop. One caller at a time: a second `selectMove` replaces the first.
+- **Failures are exceptions, not hangs.** `createWorkerAiBackend` throws `EngineWorkerException` if the worker script does not load, does not start within 30 seconds, speaks a different protocol version than the page, or cannot fetch the weights. With the Compose UI that shows as the loading screen's error state with Retry.
+- **The protocol is plain Kotlin.** [The messages](engine/src/commonMain/kotlin/ai/sterling/worker/EngineMessages.kt), the page side ([`EngineWorkerClient`](engine/src/commonMain/kotlin/ai/sterling/worker/EngineWorkerClient.kt)) and the worker side ([`EngineWorkerServer`](engine/src/commonMain/kotlin/ai/sterling/worker/EngineWorkerServer.kt)) live in `commonMain` and know nothing about Workers. The tests join the two ends directly and replay the awkward orderings (a cancel that crosses a reply, a restart mid-search, a request sent before the worker is listening) on the JVM and on Wasm. Only [a thin layer](engine/src/wasmJsMain/kotlin/ai/sterling/worker) turns messages into JavaScript objects and calls `postMessage`.
+
+With the Compose UI, install it before `MancalaGame` is shown. The UI then downloads nothing itself, shows the worker's loading progress, and closes the worker when the game leaves the screen:
+
+```kotlin
+MancalaBackendFactory.selfLoading = { onState ->
+    createWorkerAiBackend(workerUrl = "mancala-engine-worker.mjs", onState = onState)
+}
+```
+
+```bash
+./gradlew :engine-worker:engineWorkerDist   # engine-worker/build/engineWorker/: the .mjs loader, two helper .mjs files, the .wasm
+./gradlew :engine-worker-demo:demoSite      # engine-worker-demo/build/demo/: a page that runs the engine both ways
+python3 -m http.server -d engine-worker-demo/build/demo 8080   # then open http://localhost:8080/
+```
+
+Serve the worker's files from one directory. Their names carry no content hash, so add a version to the URL (for example `mancala-engine-worker.mjs?v=3`) when you deploy a new build. The worker announces its protocol version when it starts, and a page that meets a worker speaking another version refuses it with a clear error. The worker is about 153 KB of Wasm (59 KB gzipped) plus 19 KB of JavaScript.
+
+The demo page runs the same searches in a Worker (`?engine=worker`) or on the page's thread (`?engine=page`) and prints how long the main thread was blocked. A few runs on one machine (Apple Silicon, Chrome 156, tab visible), so treat these as rough:
+
+| | In a Worker | On the main thread |
+|---|---|---|
+| Simulations in a 600 ms MCTS search | 380 to 429 | 426 to 445 |
+| Longest main-thread block per AI move | 3 to 6 ms | 340 to 1,020 ms |
+| Longest main-thread block while loading cached weights | 7 ms at most | about 300 ms |
+
+Measure with the tab in view. In a background tab the browser throttles the Worker as well, and the same search completed 40 to 250 simulations.
+
+Known limits:
+
+- After a cancel the caller is released at once, but the worker only notices at the search's next return to the event loop, 0.27 to 0.35 s later in these runs.
+- There is no deadline on the weight download itself; a stalled connection shows as a loading screen that does not finish.
+- If the worker dies in the middle of a game, the game keeps going with the repository's fallback (the first legal move), as it does for any engine failure.
+- Tried in Chrome only. The website does not use this module yet; it still runs an older Worker host that boots its whole bundle behind a stubbed `document`.
 
 ## Structure
 
-Two Gradle modules:
+Four Gradle modules:
 
 | Module | Coordinates | Contents | Depends on |
 |---|---|---|---|
-| `:engine` (`engine/`) | `ai.sterling:engine` | rules and model, alpha-beta + PUCT-MCTS, NN inference, weight parsing, `GameSession` | stdlib, kotlinx-coroutines, kotlinx-io. **No Compose, no lifecycle** |
+| `:engine` (`engine/`) | `ai.sterling:engine` | rules and model, alpha-beta + PUCT-MCTS, NN inference, weight parsing, `GameSession`, the Worker protocol and both of its ends | stdlib, kotlinx-coroutines, kotlinx-io. **No Compose, no lifecycle** |
+| `:engine-worker` (`engine-worker/`) | `ai.sterling:engine-worker` | wasmJs executable: a `main()` that turns a module Worker into the engine | `:engine` |
+| `:engine-worker-demo` (`engine-worker-demo/`) | not published | a page that runs the engine in a Worker or on the main thread and measures main-thread blocking (build it with `demoSite`) | `:engine` |
 | root | `ai.sterling:mancala` | Compose UI (`MancalaGame`, board, sowing animation, loading screen), `MancalaBoardViewModel`, the weights as Compose Resources | `api(project(":engine"))` |
 
 Because of the `api` dependency, anything that depends on `ai.sterling:mancala` still sees every engine class under its original package. A front end that isn't Compose UI (e.g. a [Mosaic](https://github.com/JakeWharton/mosaic) terminal UI) depends on `:engine` only.
@@ -76,14 +130,18 @@ engine/src/commonMain/kotlin/ai/sterling/
   data/, repository/  GameRepository + InMemoryGameRepository
   session/        GameSession (UI-agnostic game flow)
   loading/        WeightLoadingState; jvm: readWeightBytes(); wasm: downloadWeightBytes()
+  worker/         the Worker protocol: messages, EngineWorkerClient (page side), EngineWorkerServer (worker side)
   util/           GameLogger (jvm: ~/mancala_games.jsonl, wasm: remote log), MancalaDebug
 engine/src/jvmMain/     NpyReader, AiBackend.jvm (single-thread AI dispatcher)
-engine/src/wasmJsMain/  AiBackend.wasmJs (MancalaBackendFactory hook), weight downloader
+engine/src/wasmJsMain/  AiBackend.wasmJs (MancalaBackendFactory hook), weight downloader,
+                        worker/: createWorkerAiBackend(), runEngineWorker(), message codec
+engine-worker/          main() for the Worker
+engine-worker-demo/     demo page (site/index.html) and its Kotlin entry
 src/commonMain/kotlin/ai/sterling/
-  MancalaGame.kt  root composable, preloadMancalaWeights(), weight cache
+  MancalaGame.kt  root composable, preloadMancalaWeights()
   ui/             Compose board, sowing animation system
   viewmodel/      MancalaBoardViewModel (wraps GameSession)
-  loading/        loading screen, fetchWeightBytes() per platform
+  loading/        loading screen, BackendLoader, fetchWeightBytes() per platform
 src/commonMain/composeResources/files/  mancala_weights.bin (+ .bin.gz)
 src/jvmMain/      desktop entry
 model_source/     trained weights (.npz)
@@ -98,7 +156,7 @@ Board indices: pits `0..5` are Player One's, `6` is P1's store, pits `7..12` are
 - wasmJs: `ai.sterling.loading.downloadWeightBytes(url = MANCALA_WEIGHTS_GZ_PATH, cacheKey = "...", onState = { ... })`. It checks the IndexedDB cache, then does `fetch`, then inflates with `DecompressionStream`, reporting progress as `WeightLoadingState`s.
 - Compose UI only: `fetchWeightBytes` / `preloadMancalaWeights()` read the Compose Resource.
 
-**2. Create a backend.** `ai.sterling.createAiBackend(bytes)` gives you an `AiBackend`. You can also call `NeuralNetEngine.create(searchDepth = 1, weightBytes = bytes).asBackend()`. On JVM the backend always runs in-process. On wasm, `createAiBackend` uses `MancalaBackendFactory.override` when the host set one; the website sets it to a Web Worker proxy (`WorkerEngineHost`). Otherwise it runs the search on the calling thread, which blocks the event loop for the whole time budget.
+**2. Create a backend.** `ai.sterling.createAiBackend(bytes)` gives you an `AiBackend`. You can also call `NeuralNetEngine.create(searchDepth = 1, weightBytes = bytes).asBackend()`. On JVM the backend always runs in-process. On wasm, `createAiBackend` runs the search on the calling thread, which blocks the event loop for the whole time budget; use `createWorkerAiBackend` to run it in a Web Worker instead (it loads its own weights, so skip step 1). `createAiBackend` also honours `MancalaBackendFactory.override` when the host set one; the website sets it to its own older Worker host.
 
 **3a. Let `GameSession` drive the game.** This is the easiest option, and the Compose ViewModel uses it too.
 
