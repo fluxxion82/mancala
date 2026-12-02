@@ -2,9 +2,9 @@ package ai.sterling
 
 import ai.sterling.data.InMemoryGameRepository
 import ai.sterling.engine.AiBackend
+import ai.sterling.loading.BackendLoader
 import ai.sterling.loading.MANCALA_WEIGHTS_VERSION
 import ai.sterling.loading.MancalaLoadingScreen
-import ai.sterling.loading.WeightLoadingState
 import ai.sterling.loading.fetchWeightBytes
 import ai.sterling.model.Board
 import ai.sterling.model.Game
@@ -30,6 +30,7 @@ import androidx.compose.material.Button
 import androidx.compose.material.ButtonDefaults
 import androidx.compose.material.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -42,13 +43,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 
 /**
  * Public root composable for the game. Embed this from anywhere on a host project.
@@ -71,10 +69,21 @@ fun MancalaGame(
     val loadingState by MancalaWeightsCache.state.collectAsState()
     var retryNonce by remember { mutableStateOf(0) }
     LaunchedEffect(retryNonce) {
-        backend = try {
+        val loaded = try {
             MancalaWeightsCache.loadBackend()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (t: Throwable) {
-            null
+            return@LaunchedEffect // the loader has published the error; the screen offers Retry
+        }
+        // This effect owns the backend from here until the game leaves the screen. A
+        // Worker backend holds a thread and the parsed weights, so it must be closed.
+        try {
+            backend = loaded
+            awaitCancellation()
+        } finally {
+            backend = null
+            loaded.close()
         }
     }
     val ai = backend
@@ -94,6 +103,12 @@ fun MancalaGame(
             ),
         )
     }
+    // Stop the session when this game goes away or is replaced (a new aiMode). onDispose
+    // runs at once, before the effect above gets to close the backend, so a search in
+    // flight ends as a cancellation and not as a failure with a fallback move.
+    DisposableEffect(viewModel) {
+        onDispose { viewModel.stop() }
+    }
     MancalaBoardScreen(viewModel = viewModel, modifier = modifier)
 }
 
@@ -106,48 +121,12 @@ suspend fun preloadMancalaWeights() {
     MancalaWeightsCache.warm()
 }
 
-private object MancalaWeightsCache {
-    private val mutex = Mutex()
-    private var cachedBytes: ByteArray? = null
-
-    private val _state = MutableStateFlow<WeightLoadingState>(WeightLoadingState.Idle)
-    val state: StateFlow<WeightLoadingState> = _state.asStateFlow()
-
-    suspend fun warm() {
-        if (cachedBytes != null) return
-        mutex.withLock {
-            if (cachedBytes != null) return@withLock
-            cachedBytes = loadBytesWithState()
-        }
-    }
-
-    suspend fun loadBackend(): AiBackend {
-        val bytes = cachedBytes ?: mutex.withLock {
-            cachedBytes ?: loadBytesWithState().also { cachedBytes = it }
-        }
-        // The platform's weight fetcher emits Initializing; that's the right state
-        // to keep showing while the engine spins up (worker construction + parse).
-        _state.value = WeightLoadingState.Initializing
-        try {
-            val backend = createAiBackend(bytes)
-            _state.value = WeightLoadingState.Ready
-            return backend
-        } catch (t: Throwable) {
-            _state.value = WeightLoadingState.Error(t)
-            throw t
-        }
-    }
-
-    private suspend fun loadBytesWithState(): ByteArray =
-        try {
-            fetchWeightBytes(MANCALA_WEIGHTS_VERSION) { phase ->
-                _state.value = phase
-            }
-        } catch (t: Throwable) {
-            _state.value = WeightLoadingState.Error(t)
-            throw t
-        }
-}
+/** One loader for the page: the weights are downloaded once however often the game is shown. */
+private val MancalaWeightsCache = BackendLoader(
+    fetchBytes = { onState -> fetchWeightBytes(MANCALA_WEIGHTS_VERSION, onState) },
+    createBackend = { bytes -> createAiBackend(bytes) },
+    selfLoading = { MancalaBackendFactory.selfLoading },
+)
 
 @Composable
 private fun MancalaBoardScreen(

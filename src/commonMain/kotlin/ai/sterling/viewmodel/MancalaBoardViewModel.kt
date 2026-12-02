@@ -51,4 +51,13 @@ class MancalaBoardViewModel(
         session.restart(side)
         _showSidePicker.value = false
     }
+
+    /**
+     * Stops asking the AI for moves and cancels a search in flight. Call when the screen
+     * showing this game goes away: this view model is created with `remember`, so no
+     * ViewModelStore ever clears it.
+     */
+    fun stop() {
+        session.close()
+    }
 }

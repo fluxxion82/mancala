@@ -1,6 +1,7 @@
 package ai.sterling
 
 import ai.sterling.engine.AiBackend
+import ai.sterling.loading.WeightLoadingState
 
 /**
  * Platform-specific factory: parses [weightBytes] (the uncompressed
@@ -31,6 +32,29 @@ internal expect val aiDispatcher: kotlin.coroutines.CoroutineContext
  * platform-specific initialization code.
  */
 public object MancalaBackendFactory {
-    /** Set by the host before the first backend is created (e.g. before `MancalaGame` mounts). */
+    /**
+     * Set by the host before the first backend is created (e.g. before `MancalaGame` mounts).
+     *
+     * `MancalaGame` asks for one backend per game and calls [AiBackend.close] on it when
+     * the game leaves the screen, so return a new backend each time.
+     */
     public var override: (suspend (ByteArray) -> AiBackend)? = null
+
+    /**
+     * Set by a host whose backend fetches its own weights, such as the Web Worker engine:
+     *
+     *     MancalaBackendFactory.selfLoading = { onState ->
+     *         createWorkerAiBackend(workerUrl = "mancala-engine-worker.mjs", onState = onState)
+     *     }
+     *
+     * When this is set the UI downloads nothing itself. It calls the factory once per
+     * game (and once ahead of time if the host preloads), shows the states passed to
+     * `onState` on its loading screen, and closes the backend when the game goes away.
+     * Takes precedence over [override], which still receives weight bytes downloaded on
+     * the calling thread.
+     *
+     * The factory must return a new backend on every call, and must release whatever it
+     * started if it is cancelled before it returns (`createWorkerAiBackend` does).
+     */
+    public var selfLoading: (suspend (onState: (WeightLoadingState) -> Unit) -> AiBackend)? = null
 }
