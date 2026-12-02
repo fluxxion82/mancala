@@ -8,8 +8,8 @@ import ai.sterling.loading.WeightLoadingState
  * `mancala_weights.bin`) and returns a ready [AiBackend].
  *
  * - JVM: always runs the engine in-process.
- * - Wasm: uses [MancalaBackendFactory.override] if the host installed one (the website
- *   installs a Web Worker proxy), otherwise runs the engine in-process on the calling
+ * - Wasm: uses [MancalaBackendFactory.override] if the host installed one (for example
+ *   a Web Worker proxy of its own), otherwise runs the engine in-process on the calling
  *   (main) thread.
  */
 expect suspend fun createAiBackend(weightBytes: ByteArray): AiBackend

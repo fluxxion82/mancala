@@ -88,7 +88,7 @@ MancalaBackendFactory.selfLoading = { onState ->
 python3 -m http.server -d engine-worker-demo/build/demo 8080   # then open http://localhost:8080/
 ```
 
-Serve the worker's files from one directory. Their names carry no content hash, so add a version to the URL (for example `mancala-engine-worker.mjs?v=3`) when you deploy a new build. The worker announces its protocol version when it starts, and a page that meets a worker speaking another version refuses it with a clear error. The worker is about 153 KB of Wasm (59 KB gzipped) plus 19 KB of JavaScript.
+Serve the worker's files from one directory. Their names carry no content hash, and a query string on the worker URL (`mancala-engine-worker.mjs?v=3`) reaches the loader only: the loader imports its two helper modules and fetches the `.wasm` by their plain names. So when you deploy a new build, either put it in a new directory (`v3/mancala-engine-worker.mjs`) or serve the directory with a short cache lifetime, so that the browser revalidates all four files. The worker announces its protocol version when it starts, and a page that meets a worker speaking another version refuses it with a clear error. That check does not catch a new loader running beside a cached older `.wasm`. The worker is about 153 KB of Wasm (59 KB gzipped) plus 19 KB of JavaScript.
 
 The demo page runs the same searches in a Worker (`?engine=worker`) or on the page's thread (`?engine=page`) and prints how long the main thread was blocked. A few runs on one machine (Apple Silicon, Chrome 156, tab visible), so treat these as rough:
 
@@ -105,7 +105,7 @@ Known limits:
 - After a cancel the caller is released at once, but the worker only notices at the search's next return to the event loop, 0.27 to 0.35 s later in these runs.
 - There is no deadline on the weight download itself; a stalled connection shows as a loading screen that does not finish.
 - If the worker dies in the middle of a game, the game keeps going with the repository's fallback (the first legal move), as it does for any engine failure.
-- Tried in Chrome only. The website does not use this module yet; it still runs an older Worker host that boots its whole bundle behind a stubbed `document`.
+- Tried in Chrome only. That includes the website, which runs this module behind both of its pages.
 
 ## Structure
 
@@ -156,7 +156,7 @@ Board indices: pits `0..5` are Player One's, `6` is P1's store, pits `7..12` are
 - wasmJs: `ai.sterling.loading.downloadWeightBytes(url = MANCALA_WEIGHTS_GZ_PATH, cacheKey = "...", onState = { ... })`. It checks the IndexedDB cache, then does `fetch`, then inflates with `DecompressionStream`, reporting progress as `WeightLoadingState`s.
 - Compose UI only: `fetchWeightBytes` / `preloadMancalaWeights()` read the Compose Resource.
 
-**2. Create a backend.** `ai.sterling.createAiBackend(bytes)` gives you an `AiBackend`. You can also call `NeuralNetEngine.create(searchDepth = 1, weightBytes = bytes).asBackend()`. On JVM the backend always runs in-process. On wasm, `createAiBackend` runs the search on the calling thread, which blocks the event loop for the whole time budget; use `createWorkerAiBackend` to run it in a Web Worker instead (it loads its own weights, so skip step 1). `createAiBackend` also honours `MancalaBackendFactory.override` when the host set one; the website sets it to its own older Worker host.
+**2. Create a backend.** `ai.sterling.createAiBackend(bytes)` gives you an `AiBackend`. You can also call `NeuralNetEngine.create(searchDepth = 1, weightBytes = bytes).asBackend()`. On JVM the backend always runs in-process. On wasm, `createAiBackend` runs the search on the calling thread, which blocks the event loop for the whole time budget; use `createWorkerAiBackend` to run it in a Web Worker instead (it loads its own weights, so skip step 1). `createAiBackend` also honours `MancalaBackendFactory.override` when the host set one. The website does not set it: both of its pages use `createWorkerAiBackend`.
 
 **3a. Let `GameSession` drive the game.** This is the easiest option, and the Compose ViewModel uses it too.
 
