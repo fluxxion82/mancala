@@ -1,6 +1,6 @@
 # Mancala AI
 
-A Kalah (6,4) game with an AlphaZero-style engine I trained from self-play, built in Kotlin Multiplatform with Compose. Inference is pure Kotlin float math — no ONNX, no DJL, no native ML runtime — and in the browser the search runs in a Web Worker so the UI never blocks.
+A Kalah (6,4) game with an AlphaZero-style engine I trained from self-play, built in Kotlin Multiplatform with Compose. Inference is pure Kotlin float math — no ONNX, no DJL, no native ML runtime — and on the website the search runs in a Web Worker so the UI never blocks.
 
 **Play it in the browser:** [sterlingalbury.com](https://sterlingalbury.com) → Projects → Mancala AI
 
@@ -11,7 +11,12 @@ The model is a compact ResNet: four residual blocks of 768 hidden units with lay
 - **Policy head** — a probability distribution over the six playable pits.
 - **Value head** — a tanh-bounded score in [-1, 1] from the current player's point of view.
 
-Move selection uses PUCT-MCTS ([`engine/ml/PuctMcts.kt`](engine/src/commonMain/kotlin/ai/sterling/engine/ml/PuctMcts.kt)) guided by the network ([`engine/ml/NeuralNetEngine.kt`](engine/src/commonMain/kotlin/ai/sterling/engine/ml/NeuralNetEngine.kt)), with tactical priors and extra simulations in endgames (2× at ≤12 stones remaining, 4× at ≤6).
+The engine ([`engine/ml/NeuralNetEngine.kt`](engine/src/commonMain/kotlin/ai/sterling/engine/ml/NeuralNetEngine.kt)) has two searches over the same network, chosen with `AiMode`:
+
+- **Alpha-beta** (`AiMode.AlphaBeta`, the default) — iterative deepening, with the policy head ordering moves and the value head, blended with a small heuristic, scoring the leaves. The desktop app and the website use this one.
+- **PUCT-MCTS** (`AiMode.Mcts`, [`engine/ml/PuctMcts.kt`](engine/src/commonMain/kotlin/ai/sterling/engine/ml/PuctMcts.kt)) — AlphaZero-style search with the policy head as priors (plus tactical shaping), the value head at the leaves, and a solver that proves forced wins and losses.
+
+Alpha-beta is the default because the network had stopped improving under MCTS self-play, and wrapping deeper minimax around the same value head made the engine stronger at play time.
 
 An earlier attempt used PPO with a plain three-layer MLP. It learned legal moves but hit a ceiling — no lookahead, missed tactics. Switching to the AlphaZero recipe (search-improved policy targets + value bootstrapping) is what made it play well.
 
@@ -30,12 +35,13 @@ Honest caveat: Kalah (6,4) is solved — perfect play wins for Player 1. That ma
 
 ## Weights pipeline
 
-Training exports NumPy `.npz` ([`model_source/`](model_source/)). A build step converts it to a custom little-endian f32 binary that `commonMain` parses with no zip or NumPy dependency ([`engine/src/jvmMain/.../NpyReader.kt`](engine/src/jvmMain/kotlin/ai/sterling/engine/ml)):
+Training exports NumPy `.npz` ([`model_source/`](model_source/)). The engine does not read that file. It parses a flat little-endian f32 binary, `mancala_weights.bin`, with no zip or NumPy dependency ([`WeightsLoader.kt`](engine/src/commonMain/kotlin/ai/sterling/engine/ml/WeightsLoader.kt) documents the layout), and the converted file is checked in.
 
 ```bash
-./gradlew convertWeights   # .npz → .bin
-./gradlew compressWeights  # gzip for the web bundle (browser inflates via DecompressionStream)
+./gradlew compressWeights  # gzip the .bin for the web bundle (browser inflates via DecompressionStream)
 ```
+
+The `.npz` → `.bin` converter is not in this repository yet. `./gradlew convertWeights` is declared in `build.gradle.kts`, but its main class (`ai.sterling.build.WeightsConverterKt`) is missing, so the task fails. A `.npz` reader is in [`engine/src/jvmMain/.../NpyReader.kt`](engine/src/jvmMain/kotlin/ai/sterling/engine/ml).
 
 ## Running
 
@@ -44,9 +50,10 @@ Training exports NumPy `.npz` ([`model_source/`](model_source/)). A build step c
 ./gradlew wasmJsBrowserDevelopmentRun    # browser build
 ./gradlew jvmTest                        # engine + UI JVM tests
 ./gradlew :engine:jvmTest                # engine only
+./gradlew :engine:wasmJsNodeTest         # engine tests on Kotlin/Wasm (Node)
 ```
 
-On wasmJs the MCTS runs in a Web Worker through a backend factory override; once weights load, the game plays fully offline.
+On wasmJs the search runs on the calling thread unless the host installs a backend factory override; the website installs one that proxies to a Web Worker. Once weights load, the game plays fully offline.
 
 ## Structure
 
