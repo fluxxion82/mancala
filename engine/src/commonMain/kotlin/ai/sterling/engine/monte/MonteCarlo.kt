@@ -12,11 +12,20 @@ class MonteCarlo(game: Game, private val weights: EvalWeights = EvalWeights()) {
         rootNode = Node(game)
     }
 
+    /**
+     * Runs [iterations] playouts and returns the root move that was visited most, or -1
+     * if the root has no moves. Visits decide, not the win ratio: the search spends its
+     * visits on the moves it believes in, while a move tried only a few times can show
+     * a high ratio by luck. The ratio only breaks ties.
+     */
     fun runBest(iterations: Int): Int {
-        return run(iterations).maxByOrNull { it.value }?.key ?: -1
+        run(iterations)
+        return rootNode.children.entries
+            .maxWithOrNull(compareBy<Map.Entry<Int, Node>> { it.value.visitCount }.thenBy { it.value.winRatio() })
+            ?.key ?: -1
     }
 
-    private fun run(iterations: Int): Map<Int, Double> {
+    private fun run(iterations: Int) {
         repeat(iterations) {
             val leaf = select(rootNode).let { selected ->
                 if (selected.game.status !is GameStatus.Finished) expand(selected) else selected
@@ -24,11 +33,9 @@ class MonteCarlo(game: Game, private val weights: EvalWeights = EvalWeights()) {
             val winners = simulate(leaf)
             backpropagate(leaf, winners)
         }
-
-        return rootNode.children.mapValues { (_, node) ->
-            node.winCount / node.visitCount
-        }
     }
+
+    private fun Node.winRatio(): Double = if (visitCount == 0) 0.0 else winCount / visitCount
 
     private fun select(node: Node): Node {
         var current = node

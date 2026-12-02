@@ -32,12 +32,22 @@ data class Node(
         }
     }
 
+    /**
+     * Counts a playout through this node. A win is credited when it went to the player
+     * who chose the move leading here, because that is the player [getBestChild] and the
+     * final move choice are deciding for. Crediting the player to move at this node
+     * instead is only right when the mover kept the turn; whenever the turn passed, it
+     * made the search prefer the moves that were best for the opponent.
+     */
     fun recordVisit(winners: List<Int>) {
         visitCount++
-        if (winners.contains(getCurrentPlayer())) {
+        if (winners.contains(playerWhoMovedHere())) {
             winCount++
         }
     }
+
+    /** The player to move at the parent. The root has no parent; its own count is never read. */
+    private fun playerWhoMovedHere(): Int = parent?.getCurrentPlayer() ?: getCurrentPlayer()
 
     fun getBestChild(): Node {
         return children.values.maxByOrNull { it.calculateUCT() } ?: this
@@ -52,7 +62,17 @@ data class Node(
         return exploitation + explorationFactor * exploration + lambda * heuristicValue
     }
 
+    /**
+     * Selection bonus for this node, from the point of view of the player who chose the
+     * move leading here (the same point of view as [winCount]). The estimate below is
+     * made for the player to move at this node, so it is negated when the turn passed.
+     */
     private fun calculateHeuristicValue(): Double {
+        val forPlayerToMove = heuristicForPlayerToMove()
+        return if (getCurrentPlayer() == playerWhoMovedHere()) forPlayerToMove else -forPlayerToMove
+    }
+
+    private fun heuristicForPlayerToMove(): Double {
         val currentPlayer = getCurrentPlayer()
         val isPlayerOne = currentPlayer == 0
 
