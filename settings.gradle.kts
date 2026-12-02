@@ -56,3 +56,9 @@ rootProject.name = "mancala"
 // Compose-free game engine (rules, model, search, NN inference, game session).
 // The root project is the Compose UI and depends on it via api(project(":engine")).
 include(":engine")
+
+// The engine packaged as a Web Worker: a Kotlin/Wasm executable that needs no DOM.
+include(":engine-worker")
+
+// A page that runs the engine in the Worker or in-page and measures main-thread stalls.
+include(":engine-worker-demo")

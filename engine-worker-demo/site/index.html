@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mancala engine: Web Worker against main thread</title>
+<style>
+  body { font: 15px/1.5 system-ui, sans-serif; margin: 2rem auto; max-width: 60rem; padding: 0 1rem; }
+  pre { font: 13px/1.5 ui-monospace, monospace; white-space: pre-wrap; }
+  nav a { margin-right: 1rem; }
+</style>
+</head>
+<body>
+<h1>Mancala engine: Web Worker against main thread</h1>
+<p>
+  The same Kotlin/Wasm engine runs the same searches either in a Web Worker or on this
+  page's own thread. Each line ends with the longest stretch this page's main thread was
+  blocked since the line before it.
+</p>
+<nav>
+  <a href="?engine=worker">Run in a Worker</a>
+  <a href="?engine=page">Run on the main thread</a>
+</nav>
+<pre id="log"></pre>
+<script>
+  // Main-thread stall probe: a MessageChannel that keeps posting to itself. The longest
+  // gap between two of its ticks is the longest stretch in which the main thread could
+  // not run a task. A MessageChannel is not throttled the way timers and
+  // requestAnimationFrame are; a hidden tab still distorts timings, so the visibility is
+  // printed with each line.
+  const out = document.getElementById('log');
+  let lastTick = performance.now();
+  let longestGap = 0;
+  const channel = new MessageChannel();
+  channel.port1.onmessage = () => {
+    const now = performance.now();
+    longestGap = Math.max(longestGap, now - lastTick);
+    lastTick = now;
+    channel.port2.postMessage(0);
+  };
+  channel.port2.postMessage(0);
+
+  globalThis.reportLine = (line) => {
+    // A stall still in progress counts from its real start, the last tick. Two lines
+    // reported inside one stall therefore both show it; the demo pauses between
+    // searches so that each search's line stands for that search alone.
+    longestGap = Math.max(longestGap, performance.now() - lastTick);
+    out.textContent += line + '   [main thread blocked for at most ' + longestGap.toFixed(1) + ' ms; tab ' +
+      document.visibilityState + ']\n';
+    longestGap = 0;
+  };
+  out.textContent = navigator.userAgent + '\n';
+</script>
+<script type="module" src="./engine-worker-demo.mjs"></script>
+</body>
+</html>
