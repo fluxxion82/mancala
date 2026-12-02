@@ -6,9 +6,8 @@ import ai.sterling.model.Game
 
 /**
  * Platform-neutral AI backend. The default implementation runs the engine in-process;
- * on Wasm we additionally provide a [WorkerEngineHost][ai.sterling.worker.WorkerEngineHost]
- * implementation that proxies calls into a Web Worker so the inference loop can run
- * off the UI thread.
+ * on Wasm there is also `WorkerAiBackend` (see `createWorkerAiBackend`), which sends each
+ * call to a Web Worker so a search never occupies the page's main thread.
  */
 interface AiBackend {
     suspend fun selectMove(game: Game, mode: AiMode): Int
@@ -28,6 +27,12 @@ interface AiBackend {
      * the next call.
      */
     fun lastSearchTelemetry(): MoveTelemetry? = null
+
+    /**
+     * Release anything the backend holds outside the heap, such as a Web Worker. The
+     * backend must not be used afterwards. Default is a no-op for in-process backends.
+     */
+    fun close() {}
 }
 
 /**

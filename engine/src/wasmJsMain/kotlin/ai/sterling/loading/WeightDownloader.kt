@@ -12,6 +12,18 @@ import kotlinx.coroutines.CompletableDeferred
 const val MANCALA_WEIGHTS_GZ_PATH: String =
     "composeResources/ai.sterling.mancala.resources/files/mancala_weights.bin.gz"
 
+/**
+ * The IndexedDB cache key to use for weights served at [weightsUrl].
+ *
+ * The weights this build ships are cached under their content hash
+ * ([MANCALA_WEIGHTS_VERSION]) when fetched from the standard path. Any other URL gets a
+ * key of its own, so a different file can never be answered from, or written into, the
+ * shipped weights' cache entry. The hash is part of that key too, so a new build fetches
+ * again.
+ */
+fun defaultWeightsCacheKey(weightsUrl: String): String =
+    if (weightsUrl == MANCALA_WEIGHTS_GZ_PATH) MANCALA_WEIGHTS_VERSION else "$MANCALA_WEIGHTS_VERSION@$weightsUrl"
+
 /* -------- JS interop -------- */
 
 @JsFun(
