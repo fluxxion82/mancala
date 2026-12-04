@@ -73,6 +73,7 @@ backend.close()                                                       // termina
 - **`selectMove` is an ordinary suspending call.** Cancelling the caller cancels the search in the worker, and an answer that arrives for a call nobody is waiting on is dropped. The engine keeps one search tree, so the worker runs one search at a time and a restart waits for the old search to stop. One caller at a time: a second `selectMove` replaces the first.
 - **Failures are exceptions, not hangs.** `createWorkerAiBackend` throws `EngineWorkerException` if the worker script does not load, does not start within 30 seconds, speaks a different protocol version than the page, or cannot fetch the weights. With the Compose UI that shows as the loading screen's error state with Retry.
 - **The protocol is plain Kotlin.** [The messages](engine/src/commonMain/kotlin/ai/sterling/worker/EngineMessages.kt), the page side ([`EngineWorkerClient`](engine/src/commonMain/kotlin/ai/sterling/worker/EngineWorkerClient.kt)) and the worker side ([`EngineWorkerServer`](engine/src/commonMain/kotlin/ai/sterling/worker/EngineWorkerServer.kt)) live in `commonMain` and know nothing about Workers. The tests join the two ends directly and replay the awkward orderings (a cancel that crosses a reply, a restart mid-search, a request sent before the worker is listening) on the JVM and on Wasm. Only [a thin layer](engine/src/wasmJsMain/kotlin/ai/sterling/worker) turns messages into JavaScript objects and calls `postMessage`.
+- **Kotlin's array range checks are off in the worker build.** Kotlin/Wasm checks every array index itself, so that a bad index throws `IndexOutOfBoundsException`; the Wasm VM checks too, and traps. The search is mostly array reads, and without Kotlin's check it ran about twice as many simulations in the same time: 1.8 to 2.0 times in Chrome 156, 2.2 to 2.4 in Safari 27 and 2.3 in Firefox 161 (builds with and without the check, the search on the demo page's main thread). The setting is one line in [`engine-worker/build.gradle.kts`](engine-worker/build.gradle.kts); the engine's tests still run with the checks on. See the known limits below for what it costs.
 
 With the Compose UI, install it before `MancalaGame` is shown. The UI then downloads nothing itself, shows the worker's loading progress, and closes the worker when the game leaves the screen:
 
@@ -88,24 +89,25 @@ MancalaBackendFactory.selfLoading = { onState ->
 python3 -m http.server -d engine-worker-demo/build/demo 8080   # then open http://localhost:8080/
 ```
 
-Serve the worker's files from one directory. Their names carry no content hash, and a query string on the worker URL (`mancala-engine-worker.mjs?v=3`) reaches the loader only: the loader imports its two helper modules and fetches the `.wasm` by their plain names. So when you deploy a new build, either put it in a new directory (`v3/mancala-engine-worker.mjs`) or serve the directory with a short cache lifetime, so that the browser revalidates all four files. The worker announces its protocol version when it starts, and a page that meets a worker speaking another version refuses it with a clear error. That check does not catch a new loader running beside a cached older `.wasm`. The worker is about 153 KB of Wasm (59 KB gzipped) plus 19 KB of JavaScript.
+Serve the worker's files from one directory. Their names carry no content hash, and a query string on the worker URL (`mancala-engine-worker.mjs?v=3`) reaches the loader only: the loader imports its two helper modules and fetches the `.wasm` by their plain names. So when you deploy a new build, either put it in a new directory (`v3/mancala-engine-worker.mjs`) or serve the directory with a short cache lifetime, so that the browser revalidates all four files. The worker announces its protocol version when it starts, and a page that meets a worker speaking another version refuses it with a clear error. That check does not catch a new loader running beside a cached older `.wasm`. The worker is about 165 KB of Wasm (63 KB gzipped) plus 18 KB of JavaScript.
 
-The demo page runs the same searches in a Worker (`?engine=worker`) or on the page's thread (`?engine=page`) and prints how long the main thread was blocked. A few runs on one machine (Apple Silicon, Chrome 156, tab visible), so treat these as rough:
+The demo page runs the same searches in a Worker (`?engine=worker`) or on the page's thread (`?engine=page`) and prints how long the main thread was blocked. A few runs on one machine (Apple Silicon, Chrome 156, page visible, Kotlin 2.5.0), so treat these as rough:
 
 | | In a Worker | On the main thread |
 |---|---|---|
-| Simulations in a 600 ms MCTS search | 380 to 429 | 426 to 445 |
-| Longest main-thread block per AI move | 3 to 6 ms | 340 to 1,020 ms |
-| Longest main-thread block while loading cached weights | 7 ms at most | about 300 ms |
+| Simulations in a 600 ms MCTS search | 732 to 821 | 792 to 802 |
+| Longest main-thread block per AI move | 5 to 15 ms | 190 to 1,390 ms |
+| Longest main-thread block while loading cached weights | 25 ms at most | 130 to 300 ms |
 
 Measure with the tab in view. In a background tab the browser throttles the Worker as well, and the same search completed 40 to 250 simulations.
 
 Known limits:
 
-- After a cancel the caller is released at once, but the worker only notices at the search's next return to the event loop, 0.27 to 0.35 s later in these runs.
+- After a cancel the caller is released at once, but the worker only notices at the search's next return to the event loop, up to 0.2 s later in these runs.
 - There is no deadline on the weight download itself; a stalled connection shows as a loading screen that does not finish.
 - If the worker dies in the middle of a game, the game keeps going with the repository's fallback (the first legal move), as it does for any engine failure.
-- Tried in Chrome only. That includes the website, which runs this module behind both of its pages.
+- With Kotlin's range checks off, an out-of-range array index in the worker is a WebAssembly trap that Kotlin code cannot catch. Such a bug would stop the worker (the page treats an uncaught worker error as fatal), where with the checks on it would fail one search with an exception. This path has not been exercised.
+- The Worker was tried in Chrome only. That includes the website, which runs this module behind both of its pages. Safari and Firefox ran the engine on the demo page's main thread only.
 
 ## Structure
 

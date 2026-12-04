@@ -15,6 +15,9 @@ kotlin {
         outputModuleName = "engine-worker-demo"
         browser()
         binaries.executable()
+        // Same setting as :engine-worker, so that `?engine=page` and `?engine=worker`
+        // compare the same engine.
+        compilerOptions { freeCompilerArgs.add("-Xwasm-enable-array-range-checks=false") }
     }
 
     sourceSets {
